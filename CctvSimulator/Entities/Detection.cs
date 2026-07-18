@@ -1,0 +1,23 @@
+﻿using System;
+using System.Collections.Generic;
+
+namespace CctvSimulator.Entities;
+
+public partial class Detection
+{
+    public int DetectionId { get; set; }
+
+    public int CameraId { get; set; }
+
+    public string DetectionType { get; set; } = null!;
+
+    public DateTime DetectedAt { get; set; }
+
+    public decimal? ConfidenceScore { get; set; }
+
+    public DateTime CreatedAt { get; set; }
+
+    public virtual Camera Camera { get; set; } = null!;
+
+    public virtual ICollection<Event> Events { get; set; } = new List<Event>();
+}

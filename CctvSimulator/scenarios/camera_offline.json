@@ -1,0 +1,31 @@
+{
+  "name": "Camera drops offline mid-shift",
+  "description": "Camera 3 goes offline for 10 simulated minutes then recovers. Tests the 'loss of feed is itself a security event' alert path (Section 8) rather than the detection pipeline.",
+  "speedMultiplier": 300,
+  "startTime": "2026-07-14T22:00:00",
+  "events": [
+    {
+      "cameraId": 3,
+      "detectionType": "motion",
+      "offsetSeconds": 60,
+      "confidenceScore": 0.7
+    }
+  ],
+  "healthEvents": [
+    {
+      "cameraId": 3,
+      "status": "online",
+      "offsetSeconds": 0
+    },
+    {
+      "cameraId": 3,
+      "status": "offline",
+      "offsetSeconds": 300
+    },
+    {
+      "cameraId": 3,
+      "status": "online",
+      "offsetSeconds": 900
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "name": "Normal weekday",
+  "description": "Person entering the main entrance during business hours. Should be evaluated as 'expected' by the rules engine.",
+  "speedMultiplier": 120,
+  "startTime": "2026-07-13T08:55:00",
+  "events": [
+    {
+      "cameraId": 1,
+      "detectionType": "motion",
+      "offsetSeconds": 0,
+      "confidenceScore": 0.81
+    },
+    {
+      "cameraId": 1,
+      "detectionType": "person",
+      "offsetSeconds": 12,
+      "confidenceScore": 0.93
+    },
+    {
+      "cameraId": 1,
+      "detectionType": "person",
+      "offsetSeconds": 340,
+      "confidenceScore": 0.89
+    },
+    {
+      "cameraId": 2,
+      "detectionType": "motion",
+      "offsetSeconds": 600,
+      "confidenceScore": 0.77
+    }
+  ],
+  "healthEvents": [
+    {
+      "cameraId": 1,
+      "status": "online",
+      "offsetSeconds": 0
+    },
+    {
+      "cameraId": 2,
+      "status": "online",
+      "offsetSeconds": 0
+    }
+  ]
+}

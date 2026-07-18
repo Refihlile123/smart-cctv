@@ -1,0 +1,32 @@
+{
+  "name": "Anomaly - server room, 02:00 Sunday",
+  "description": "Reproduces Section 3's worked example from the vision document: a person at the main entrance at 09:00 is normal, a person in the server room at 02:00 on a Sunday is an anomaly and should generate an alert.",
+  "speedMultiplier": 600,
+  "startTime": "2026-07-19T00:00:00",
+  "events": [
+    {
+      "cameraId": 1,
+      "detectionType": "person",
+      "offsetSeconds": 32400,
+      "confidenceScore": 0.91
+    },
+    {
+      "cameraId": 3,
+      "detectionType": "person",
+      "offsetSeconds": 7200,
+      "confidenceScore": 0.95
+    }
+  ],
+  "healthEvents": [
+    {
+      "cameraId": 1,
+      "status": "online",
+      "offsetSeconds": 0
+    },
+    {
+      "cameraId": 3,
+      "status": "online",
+      "offsetSeconds": 0
+    }
+  ]
+}
