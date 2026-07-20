@@ -1,5 +1,5 @@
-﻿using CctvSimulator.Data;
-using CctvSimulator.Entities;
+﻿using CctvPhase1.Data;
+using CctvPhase1.Data.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -7,10 +7,10 @@ namespace CctvSimulator.Services;
 
 public class SimulatorDbWriter : ISimulatorDbWriter
 {
-    private readonly IDbContextFactory<CctvSimulatorDbContext> _contextFactory;
+    private readonly IDbContextFactory<CctvPhase1DbContext> _contextFactory;
     private readonly ILogger<SimulatorDbWriter> _logger;
 
-    public SimulatorDbWriter(IDbContextFactory<CctvSimulatorDbContext> contextFactory, ILogger<SimulatorDbWriter> logger)
+    public SimulatorDbWriter(IDbContextFactory<CctvPhase1DbContext> contextFactory, ILogger<SimulatorDbWriter> logger)
     {
         _contextFactory = contextFactory;
         _logger = logger;
@@ -52,13 +52,13 @@ public class SimulatorDbWriter : ISimulatorDbWriter
         _logger.LogDebug("Inserted health log for camera {CameraId}: {Status}", cameraId, status);
     }
 
-    private static async Task EnsureCameraExistsAsync(CctvSimulatorDbContext context, int cameraId, CancellationToken ct)
+    private static async Task EnsureCameraExistsAsync(CctvPhase1DbContext context, int cameraId, CancellationToken ct)
     {
         var exists = await context.Cameras.AnyAsync(c => c.CameraId == cameraId, ct);
 
         if (!exists)
             throw new InvalidOperationException(
                 $"Camera {cameraId} does not exist in the `cameras` table. " +
-                "Add it first, or fix the cameraId in your scenario file.");
+                "Run the seeder first, or fix the cameraId in your scenario file.");
     }
 }
