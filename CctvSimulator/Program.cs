@@ -1,10 +1,12 @@
-﻿using CctvSimulator.Configuration;
-using CctvSimulator.Data;
+﻿using CctvPhase1.Data;
+using CctvSimulator.Configuration;
+using CctvSimulator.Seeding;
 using CctvSimulator.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -20,7 +22,7 @@ builder.Configuration
 
 builder.Services.Configure<SimulatorOptions>(builder.Configuration.GetSection(SimulatorOptions.SectionName));
 
-builder.Services.AddDbContextFactory<CctvSimulatorDbContext>((sp, options) =>
+builder.Services.AddDbContextFactory<CctvPhase1DbContext>((sp, options) =>
 {
     var simulatorOptions = sp.GetRequiredService<IOptions<SimulatorOptions>>().Value;
 
@@ -36,14 +38,19 @@ builder.Services.AddDbContextFactory<CctvSimulatorDbContext>((sp, options) =>
 builder.Services.AddSingleton<IScenarioLoader, ScenarioLoader>();
 builder.Services.AddSingleton<ISimulatorDbWriter, SimulatorDbWriter>();
 builder.Services.AddSingleton<ISimulationClockFactory, SimulationClockFactory>();
-builder.Services.AddSingleton<ScenarioRunner>();
+builder.Services.AddSingleton<DetectionIngestionRunner>();
+builder.Services.AddSingleton<ISeeder, Seeder>();
 
 using var host = builder.Build();
 
-var scenarioFileArg = args.FirstOrDefault(a => !a.StartsWith("--"));
-if (scenarioFileArg is null)
+var positionalArgs = args.Where(a => !a.StartsWith("--")).ToArray();
+
+if (positionalArgs.Length == 0)
 {
-    Console.WriteLine("Usage: dotnet run -- <scenario-file.json>");
+    Console.WriteLine("Usage:");
+    Console.WriteLine("  dotnet run -- seed [path-to-seed-file.json]   (defaults to Seeding/seed_data.json)");
+    Console.WriteLine("  dotnet run -- <scenario-file.json>");
+    Console.WriteLine();
     Console.WriteLine("Connection string comes from appsettings.json, user secrets, or CCTV_ environment variables — not the command line.");
     return;
 }
@@ -57,16 +64,32 @@ if (string.IsNullOrWhiteSpace(options.ConnectionString))
     return;
 }
 
-var scenarioLoader = host.Services.GetRequiredService<IScenarioLoader>();
-var runner = host.Services.GetRequiredService<ScenarioRunner>();
-
-var scenarioPath = Path.IsPathRooted(scenarioFileArg)
-    ? scenarioFileArg
-    : Path.Combine(AppContext.BaseDirectory, scenarioFileArg);
-
-var scenario = scenarioLoader.LoadFromFile(scenarioPath);
-
 using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
-await runner.RunAsync(scenario, cts.Token);
+if (positionalArgs[0] == "seed")
+{
+    var seedPath = positionalArgs.Length > 1
+        ? positionalArgs[1]
+        : Path.Combine(AppContext.BaseDirectory, "Seeding", "seed_data.json");
+
+    var seeder = host.Services.GetRequiredService<ISeeder>();
+    await seeder.SeedAsync(seedPath, cts.Token);
+    return;
+}
+
+
+var scenarioLoader = host.Services.GetRequiredService<IScenarioLoader>();
+var clockFactory = host.Services.GetRequiredService<ISimulationClockFactory>();
+var runner = host.Services.GetRequiredService<DetectionIngestionRunner>();
+var sourceLogger = host.Services.GetRequiredService<ILogger<ScenarioDetectionSource>>();
+
+
+var scenarioPath = Path.IsPathRooted(positionalArgs[0])
+    ? positionalArgs[0]
+    : Path.Combine(AppContext.BaseDirectory, positionalArgs[0]);
+
+var scenario = scenarioLoader.LoadFromFile(scenarioPath);
+var source = new ScenarioDetectionSource(scenario, clockFactory, sourceLogger);
+await runner.RunAsync(source, cts.Token);
+

@@ -1,5 +1,5 @@
-﻿using CctvSimulator.Data;
-using CctvSimulator.Entities;
+﻿using CctvPhase1.Data;
+using CctvPhase1.Data.Entities;
 using CctvSimulator.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,12 +10,12 @@ namespace CctvSimulator.Tests;
 
 public class SimulatorDbWriterTests
 {
-    private static IDbContextFactory<CctvSimulatorDbContext> CreateFactory(string dbName)
+    private static IDbContextFactory<CctvPhase1DbContext> CreateFactory(string dbName)
     {
     
         var services = new ServiceCollection();
-        services.AddDbContextFactory<CctvSimulatorDbContext>(options => options.UseInMemoryDatabase(dbName));
-        return services.BuildServiceProvider().GetRequiredService<IDbContextFactory<CctvSimulatorDbContext>>();
+        services.AddDbContextFactory<CctvPhase1DbContext>(options => options.UseInMemoryDatabase(dbName));
+        return services.BuildServiceProvider().GetRequiredService<IDbContextFactory<CctvPhase1DbContext>>();
     }
 
     [Fact]
@@ -59,7 +59,7 @@ public class SimulatorDbWriterTests
         Assert.Equal("offline", log.Status);
     }
 
-    private static async Task SeedCameraAsync(IDbContextFactory<CctvSimulatorDbContext> factory, int cameraId)
+    private static async Task SeedCameraAsync(IDbContextFactory<CctvPhase1DbContext> factory, int cameraId)
     {
         await using var context = await factory.CreateDbContextAsync();
         context.Cameras.Add(new Camera

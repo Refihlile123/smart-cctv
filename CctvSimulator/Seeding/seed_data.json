@@ -1,0 +1,73 @@
+{
+  "zones": [
+    {
+      "name": "Main Entrance",
+      "description": "Primary entrance for staff and visitors."
+    },
+    {
+      "name": "Parking Lot",
+      "description": "Vehicle parking and pedestrian movement area."
+    },
+    {
+      "name": "Server Room",
+      "description": "Restricted area containing critical IT infrastructure."
+    }
+  ],
+  "cameras": [
+    {
+      "name": "Main Entrance Camera",
+      "streamUrl": "simulator://camera1"
+    },
+    {
+      "name": "Parking Lot Camera",
+      "streamUrl": "simulator://camera2"
+    },
+    {
+      "name": "Server Room Camera",
+      "streamUrl": "simulator://camera3"
+    }
+  ],
+  "cameraZoneMappings": [
+    {
+      "cameraName": "Main Entrance Camera",
+      "zoneName": "Main Entrance",
+      "fovNotes": "Covers the main entrance doors."
+    },
+    {
+      "cameraName": "Parking Lot Camera",
+      "zoneName": "Parking Lot",
+      "fovNotes": "Monitors the parking lot."
+    },
+    {
+      "cameraName": "Server Room Camera",
+      "zoneName": "Server Room",
+      "fovNotes": "Monitors the server room entrance."
+    }
+  ],
+  "rules": [
+    {
+      "zoneName": "Main Entrance",
+      "dayOfWeek": null,
+      "startTime": "07:00:00",
+      "endTime": "19:00:00",
+      "expectedActivity": "activity_expected",
+      "description": "Staff and visitor traffic during business hours."
+    },
+    {
+      "zoneName": "Parking Lot",
+      "dayOfWeek": null,
+      "startTime": "06:00:00",
+      "endTime": "22:00:00",
+      "expectedActivity": "activity_expected",
+      "description": "Normal vehicle/pedestrian traffic during operating hours."
+    },
+    {
+      "zoneName": "Server Room",
+      "dayOfWeek": null,
+      "startTime": "00:00:00",
+      "endTime": "23:59:59",
+      "expectedActivity": "no_activity_expected",
+      "description": "Restricted area — no activity expected at any time without authorization."
+    }
+  ]
+}
