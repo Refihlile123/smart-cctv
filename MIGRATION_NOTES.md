@@ -1,443 +1,92 @@
-# Migrating your CctvSimulator Repository to the Phase 1.5 Architecture
+# Migration Notes
 
-This migration introduces the Phase 1.5 architecture while preserving the existing PostgreSQL schema. Existing tables remain compatible, and the simulator continues writing raw data exactly as before. The new Rules Engine is responsible for interpreting detections and camera health events into Events and Alerts.
+This document explains how Smart CCTV's architecture arrived at its current shape. `README.md` describes what the system does today; this file explains _why_ it looks the way it does — what each stage solved, and what limitation pushed the project into the next one.
 
----
+Four stages:
 
-# Overview
-
-The solution has been split into separate responsibilities:
-
-| Project             | Responsibility                                                     |
-| ------------------- | ------------------------------------------------------------------ |
-| CctvSimulator       | Generates detections and camera health logs                        |
-| CctvPhase1.Data     | Shared EF Core entities, DbContext and repositories                |
-| RulesEngine         | Reads simulator output, evaluates rules, creates events and alerts |
-| RulesEngine.Tests   | Unit tests for the Rules Engine                                    |
-| CctvSimulator.Tests | Simulator tests                                                    |
+1. [JSON Scenario Simulator](#1-json-scenario-simulator)
+2. [Shared Data Layer](#2-shared-data-layer)
+3. [Rules Engine](#3-rules-engine)
+4. [Video Processing Pipeline](#4-video-processing-pipeline)
 
 ---
 
-# What Changed
+## 1. JSON Scenario Simulator
 
-## Shared Data Layer
+**Problem:** before any real detection logic could be built, the database schema and the downstream consumers of detection data needed to exist and be testable — without depending on having real camera footage or a working computer-vision pipeline first.
 
-The Entity Framework entities and DbContext were moved out of **CctvSimulator** into a dedicated shared project:
+**What was built:**
 
-```
-CctvPhase1.Data
-```
+- The initial PostgreSQL schema (`smart_cctv_phase1_schema.sql`): `cameras`, `zones`, `camera_zone_mappings`, `detections`, `camera_health_logs`, `rules`, `events`, `alerts`, `guard_shifts`.
+- `CctvSimulator`: reads a JSON scenario file describing a sequence of fake detections and camera health events, and writes them straight to the database on a simulated clock (`ISimulationClock`).
+- Three scenario files (`normal_day`, `anomaly_server_room`, `camera_offline`) validated against seeded camera IDs.
 
-The DbContext is now:
+**Why this was the right first step:** it let every other piece of the system — schema design, EF Core mapping, later the Rules Engine — be built and tested against realistic-shaped data, before a single line of computer-vision code existed. Decoupling "does the pipeline work" from "does the detector work" let those two very different problems be solved independently.
 
-```
-CctvPhase1DbContext
-```
-
-All table mappings, column names, foreign keys, indexes and default values remain identical to the original scaffolded database model.
-
-No database schema changes were introduced.
+**Limitation that motivated the next stage:** detection-writing logic (`ISimulatorDbWriter`, later `IDetectionWriter`) and the `DetectionSourceEvent` model lived inside `CctvSimulator` itself. There was no shared contract that a future, non-simulated detection source could plug into — every future data source would have needed to duplicate that logic.
 
 ---
 
-## New RulesEngine Project
+## 2. Shared Data Layer
 
-A completely separate Rules Engine was added.
+**Problem:** EF Core entities, the `DbContext`, and repository logic were tightly coupled to the simulator project, with no separation between "the database" and "the thing generating data for the database."
 
-Responsibilities include:
+**What was built:**
 
-- Processing new detections
-- Processing camera health logs
-- Evaluating rules
-- Creating Events
-- Creating Alerts
-- Logging audit records
+- `CctvPhase1.Data`: extracted as its own project — entities, `CctvPhase1DbContext` (with `IDbContextFactory`, `UseSnakeCaseNamingConvention`, `EnableRetryOnFailure`), and a repository layer (`AlertRepository`, `AuditLogRepository`, `CameraHealthLogRepository`, etc.).
+- `audit_log` table added via its own migration script (`smart_cctv_phase1_5_audit_log.sql`), deliberately kept separate from `events` — an audit trail of _processing_, not a duplicate of the domain data itself.
+- A detection-source abstraction introduced within the simulator (`IDetectionSource`, `ScenarioDetectionSource`, `DetectionIngestionRunner`) — the first version of the pattern later promoted to its own shared library in Stage 4.
 
-The processing pipeline is:
+**Why this mattered:** any future project that needed to read or write the same data — a real video processor, a future API, a dashboard — could depend on `CctvPhase1.Data` directly instead of reimplementing data access.
 
-```
-Detection / CameraHealthLog
-            │
-            ▼
-DetectionProcessor / HealthLogProcessor
-            │
-            ▼
-      RuleEvaluator
-            │
-            ▼
- EventService / AlertService
-            │
-            ▼
-     AuditLogService
-```
+**Limitation that motivated the next stage:** raw detections sitting in a database aren't useful on their own — nothing was interpreting them. A `detections` row meant nothing until something evaluated it against configured rules for that camera's zone and time window.
 
 ---
 
-## Repository Pattern
+## 3. Rules Engine
 
-Database access is now encapsulated behind repositories instead of querying DbContext directly throughout the application.
+**Problem:** detections and camera health logs existed in the database, but nothing turned them into anything actionable. "A detection happened" and "this detection matters" are different claims, and the system could only make the first one.
 
-Examples include:
+**What was built:**
 
-- CameraRepository
-- DetectionRepository
-- RuleRepository
-- EventRepository
-- AlertRepository
-- AuditLogRepository
-- CameraHealthLogRepository
+- `RulesEngine`: a `DetectionProcessor` → `RuleEvaluator` → `EventService`/`AlertService` pipeline.
+- Rule evaluation against camera, zone, and time-window configuration — the same detection could be "expected" in one context and "anomalous" in another.
+- Idempotent processing: re-running the engine against already-processed detections doesn't duplicate Events or Alerts.
+- Audit logging of what was evaluated and why.
 
----
+**Why this mattered:** this is the layer that actually makes the system a _security_ system rather than a data-logging exercise — it's what decides whether a detection is worth telling a human about.
 
-## Rule Strategy
-
-Rule evaluation is now abstracted behind:
-
-```
-IRule
-```
-
-Current implementation:
-
-```
-TimeWindowRule
-```
-
-Additional rule types can be added later without modifying the processing pipeline.
+**Limitation that motivated the next stage:** everything the Rules Engine had ever evaluated was still synthetic. The entire pipeline — schema, data layer, rules, events, alerts — had never once processed a real frame of video. The JSON simulator had done its job (prove the pipeline works) and had nothing further to prove.
 
 ---
 
-## Detection → Event Relationship
+## 4. Video Processing Pipeline
 
-The original assumption was that one Detection created exactly one Event.
+**Problem:** replace synthetic, scripted detections with detections derived from actual video, without having to rebuild anything downstream.
 
-The actual database schema supports:
+This stage happened in several iterations, including a couple of dead ends worth recording honestly:
 
-```
-Detection
-      │
-      ├── Event
-      ├── Event
-      └── Event
-```
+**4a. Motion detection, one detection per trigger.** `CctvVideoProcessor` was introduced using OpenCV's `BackgroundSubtractorMOG2`, drawing a bounding box around every moving contour and writing a new `detections` row every time motion was (re-)triggered. This worked, but flooded the table — five to ten rows for a single continuous movement, and a naive implementation would have flooded `events`/`alerts` just as badly downstream.
 
-One detection may generate multiple events because a camera can belong to multiple zones.
+**4b. Motion segments.** Reworked to track continuous motion as a single span with a start and end, closed after a configurable grace period of no motion. This required adding `ended_at` to `detections` (`smart_cctv_phase1_6_detection_ended_at.sql`) so a single row could represent a duration, not just an instant. `IDetectionSource`/`IDetectionWriter`/`DetectionIngestionRunner` — introduced informally in Stage 2 — were extracted into their own shared project, `CctvPhase1.Ingestion`, so both the simulator and the video processor could implement the same contracts. This is also when a background-model "warm-up" period was added, after discovering MOG2 doesn't finish learning the background within short clips if `BackgroundHistory` exceeds the clip's own frame count — a subtle bug that silently fragmented a single walking person into many small boxes for the entire clip.
 
-The EF relationship was corrected to:
+**4c. Haar cascade face detection — tried and removed.** To get more specific than "motion happened," Haar cascade face detection was added alongside motion, initially drawing a box on every candidate face region. This produced frequent false positives — boxes on backgrounds, torsos, and other non-face regions — even after constraining the search to the head region of a detected person's bounding box. Haar cascade was removed entirely rather than kept as a secondary, less-trusted signal: a detector prone to firing on backgrounds isn't safely usable as an input to a system that turns detections into Alerts.
 
-```csharp
-entity.HasMany(d => d.Events)
-      .WithOne(e => e.Detection)
-      .HasForeignKey(e => e.DetectionId);
-```
+**4d. YOLOv8 object detection.** Replaced Haar cascade with YOLOv8n (COCO-pretrained), run through OpenCvSharp's DNN module — no extra ONNX Runtime dependency. This gave real object classes (person, vehicle, bicycle, backpack, phone) instead of a single unreliable "face" signal, with substantially fewer false positives.
 
-The repository now considers a Detection "processed" once any Event references it.
+**4e. Object tracking.** YOLO still detects independently per frame, which meant a person visible for 400 frames would be "detected" 400 times. A lightweight IoU-based tracker (`ObjectTracker`) was added to collapse consecutive-frame detections of the same object into a single tracked instance with its own start/end — the same segment-based storage pattern already proven for motion in stage 4b, generalized to any detection type. A minimum-track-duration filter was added after a real bug: imperfect non-max suppression on YOLO's output occasionally produced a duplicate single-frame "ghost" box for the same person, which the tracker (correctly, given only IoU to go on) counted as a second object. Filtering out sub-half-second tracks fixed it without needing a stricter NMS threshold to carry the whole burden.
 
-Pending detections are retrieved using:
-
-```csharp
-.Where(d => !d.Events.Any())
-```
-
-instead of loading every detection repeatedly.
+**Where this leaves the architecture:** two independent detectors (YOLO for objects, MOG2 for motion) both write through the same shared `CctvPhase1.Ingestion` contracts introduced in 4b, into the same `detections` table, evaluated by the same Rules Engine built in Stage 3, on the same schema (plus one added column) from Stage 1. Nothing downstream of `IDetectionWriter` changed across any of stages 4a–4e — that boundary held up as new detection sources were swapped in and out, which was the entire point of separating it out in Stage 2.
 
 ---
 
-## CameraHealthLog → Alert Relationship
-
-The original implementation repeatedly processed every offline health log.
-
-The actual database schema supports:
-
-```
-CameraHealthLog
-        │
-        └── Alert(s)
-```
-
-Pending health logs are now retrieved by excluding any log that already has an Alert.
-
-Example:
-
-```csharp
-.Where(h =>
-    h.Status == "offline" &&
-    !h.Alerts.Any())
-```
-
-This prevents duplicate alerts from being generated on subsequent RulesEngine executions.
-
----
-
-## Duplicate Processing Fix
-
-A major improvement added after the initial migration was preventing duplicate processing.
-
-Previously, every RulesEngine execution processed **all**:
-
-- detections
-- camera health logs
-
-This caused duplicate:
-
-- Events
-- Alerts
-
-Now:
-
-- Detection processing only loads detections that have never produced an Event.
-- Health log processing only loads offline logs that have never produced an Alert.
-
-This makes the Rules Engine **idempotent**.
-
-Running it repeatedly against unchanged data produces:
-
-```
-No pending detections to process
-
-No pending health events to process
-```
-
-instead of creating duplicate records.
-
-This behaviour is important not only for the simulator, but also for future video uploads, live camera streams, scheduled background processing and service restarts.
-
----
-
-## Audit Log
-
-A new table:
-
-```
-audit_log
-```
-
-records system actions such as:
-
-- AlertCreated
-
-This is additive only.
-
-No existing tables were modified.
-
-Run:
-
-```bash
-psql -h localhost -U postgres -d "smart cctv" -f smart_cctv_phase1_5_audit_log.sql
-```
-
-before running the Rules Engine.
-
----
-
-## Configure the Development Environment
-
-Before running either application, switch to the **Development** environment so `appsettings.Development.json` is loaded.
-
-PowerShell:
-
-```powershell
-$env:DOTNET_ENVIRONMENT="Development"
-```
-
-You only need to do this once per PowerShell session.
-
----
-
-## Seeder
-
-A data seeder has been added.
-
-```
-CctvSimulator/
-    Seeding/
-        Seeder.cs
-        SeedData.cs
-        seed_data.json
-```
-
-The seeder:
-
-- creates Zones
-- creates Cameras
-- creates Camera-Zone mappings
-- creates Rules
-
-Existing records are matched before inserting, making the process safe to run multiple times.
-
-To seed the database:
-
-```powershell
-cd CctvSimulator
-dotnet run -- seed
-```
-
-The seeder reads:
-
-```
-Seeding/seed_data.json
-```
-
-and inserts the configured seed data.
-
----
-
-# Applying the Migration
-
-1. Back up or commit your existing repository.
-
-2. Copy the following projects into the solution:
-
-```
-CctvPhase1.Data
-RulesEngine
-RulesEngine.Tests
-```
-
-3. Replace:
-
-```
-CctvSimulator
-CctvSimulator.Tests
-```
-
-with the migrated versions.
-
-4. Replace:
-
-```
-CctvSimulator.sln
-```
-
-with the updated solution.
-
-5. Execute:
-
-```bash
-psql -h localhost -U postgres -d "smart cctv" -f smart_cctv_phase1_5_audit_log.sql
-```
-
-6. Restore packages:
-
-```bash
-dotnet restore
-```
-
-7. Build:
-
-```bash
-dotnet build
-```
-
-8. Run tests:
-
-```bash
-dotnet test
-```
-
-Expected result:
-
-```
-Build succeeded
-
-29 tests passed
-```
-
-9. Ensure the Development environment is active:
-
-```powershell
-$env:DOTNET_ENVIRONMENT="Development"
-```
-
-Configure the RulesEngine connection string using one of:
-
-- `appsettings.Development.json`
-- User Secrets
-- Environment variable
-
-```
-CCTV_RULESENGINE__CONNECTIONSTRING
-```
-
-10. Navigate to the RulesEngine project:
-
-```powershell
-cd RulesEngine
-```
-
-Run the Rules Engine:
-
-```powershell
-dotnet run
-```
-
-Expected output after all existing data has been processed:
-
-```text
-Processing pending camera health events...
-No pending health events to process
-
-Processing pending detections...
-No pending detections to process
-
-Done.
-```
-
-If new detections or offline camera health logs are added later, only those new records will be processed.
-
----
-
-# Configuration
-
-The RulesEngine maintains its own configuration.
-
-Example:
-
-```json
-{
-  "RulesEngine": {
-    "ConnectionString": "...",
-    "MaxDbRetryAttempts": 3
-  }
-}
-```
-
-This is intentionally separate from the simulator configuration so each application can be configured independently while connecting to the same database.
-
----
-
-# What Was NOT Changed
-
-The migration intentionally leaves the following untouched:
-
-- PostgreSQL schema
-- Table names
-- Column names
-- Constraint names
-- Existing simulator behaviour
-- Existing connection strings
-- Existing scenario file format
-
-The simulator continues to write raw detections and camera health logs exactly as before.
-
-Only the processing architecture has changed.
-
----
-
-# Verification
-
-The migration is considered successful if:
-
-- The solution builds successfully.
-- All unit tests pass.
-- Running the RulesEngine creates Events and Alerts only for previously unprocessed records.
-- Running the RulesEngine again immediately produces zero new Events and zero new Alerts.
-- Newly inserted detections generate exactly one set of Events.
-- Newly inserted offline camera health logs generate exactly one Alert.
-
-This confirms that duplicate processing has been eliminated while preserving support for legitimate one-to-many relationships:
-
-- Detection → Events
-- CameraHealthLog → Alerts
-
-The Rules Engine is therefore safe to run repeatedly and is ready for future extensions such as uploaded videos, live camera streams and scheduled background execution.
+## Summary Table
+
+| Stage                        | Primary Question It Answered                                      | Key Artifact                                                                |
+| ---------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| 1. JSON Scenario Simulator   | Does the schema/pipeline shape work at all?                       | `smart_cctv_phase1_schema.sql`, `CctvSimulator`                             |
+| 2. Shared Data Layer         | Can data access be reused by future producers?                    | `CctvPhase1.Data`                                                           |
+| 3. Rules Engine              | Does a detection matter, given context?                           | `RulesEngine`                                                               |
+| 4. Video Processing Pipeline | Can real video replace synthetic data with no downstream changes? | `CctvVideoProcessor`, `CctvPhase1.Ingestion`, YOLOv8, MOG2, `ObjectTracker` |
+
+how about this migration notes?

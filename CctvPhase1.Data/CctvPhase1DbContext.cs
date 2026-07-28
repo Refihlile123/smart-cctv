@@ -149,6 +149,8 @@ public class CctvPhase1DbContext : DbContext
                 .HasColumnName("confidence_score");
             entity.Property(e => e.DetectedAt)
                 .HasColumnName("detected_at");
+            entity.Property(e => e.EndedAt)
+                .HasColumnName("ended_at");
             entity.Property(e => e.CreatedAt)
                 .HasDefaultValueSql("now()")
                 .HasColumnName("created_at");
