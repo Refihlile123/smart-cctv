@@ -13,6 +13,8 @@ public partial class Detection
 
     public DateTime DetectedAt { get; set; }
 
+    public DateTime? EndedAt { get; set; }
+
     public decimal? ConfidenceScore { get; set; }
 
     public DateTime CreatedAt { get; set; }
